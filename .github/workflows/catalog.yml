@@ -17,7 +17,7 @@ permissions:
   contents: read
 
 jobs:
-  check-links:
+  check-catalog:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -25,4 +25,4 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - run: npm run test:catalog
+      - run: npm run test:catalog -- --offline

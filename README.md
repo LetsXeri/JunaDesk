@@ -52,7 +52,7 @@ Nach dem Vorbereiten der Werkzeuge startet `npm run tauri dev` die App. `npm run
 
 Die [Katalogdatei](catalog.json) im Hauptbranch lässt sich unabhängig von App-Releases aktualisieren. JunaDesk lädt sie beim Öffnen von **Entdecken** und verwendet bei einem Fehler die letzte in dieser Sitzung geladene oder die mitgelieferte Liste. Die Vorschaubilder und MP4-Dateien bleiben bei MotionBGS.
 
-`npm run test:catalog` prüft die Quellseiten, Vorschaubilder und Video-Varianten live. Für Bilder und Videos prüft der Test auch die Dateisignatur und liest dafür nur den Dateianfang. GitHub Actions führt den Test bei Katalogänderungen aus. Er lässt sich außerdem manuell unter **Actions → Wallpaper catalog** starten.
+`npm run test:catalog` prüft die Quellseiten, Vorschaubilder und Video-Varianten live. Für Bilder und Videos prüft der Test auch die Dateisignatur und liest dafür nur den Dateianfang. GitHub Actions prüft bei Katalogänderungen die Struktur und die URL-Formate. Führe die Live-Prüfung lokal aus, da MotionBGS Anfragen von GitHub-Runnern mit HTTP 403 ablehnen kann.
 
 ## Updates
 

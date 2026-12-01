@@ -17,6 +17,46 @@ function Invoke-Setup([string] $Path, [string] $Arguments) {
     if ($process.ExitCode -ne 0) { throw "$Path exited with $($process.ExitCode)." }
 }
 
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class JunaDeskWindows
+{
+    private delegate bool WindowCallback(IntPtr window, IntPtr data);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(WindowCallback callback, IntPtr data);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr window);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
+
+    public static bool HasVisibleManagementWindow(int processId)
+    {
+        bool found = false;
+        EnumWindows((window, data) =>
+        {
+            GetWindowThreadProcessId(window, out uint owner);
+            if (owner == processId && IsWindowVisible(window))
+            {
+                var title = new StringBuilder(128);
+                GetWindowText(window, title, title.Capacity);
+                found = title.ToString() == "JunaDesk";
+            }
+            return !found;
+        }, IntPtr.Zero);
+        return found;
+    }
+}
+'@
+
 function Test-BackgroundStartup([string] $Command) {
     # Start the same executable and argument that Windows reads from the Run entry.
     $entry = [regex]::Match($Command, '^"(?<path>[^"]+)" (?<argument>--background)$')
@@ -28,7 +68,7 @@ function Test-BackgroundStartup([string] $Command) {
         do {
             $backgroundApp.Refresh()
             if ($backgroundApp.HasExited) { throw "Autostart exited with $($backgroundApp.ExitCode)." }
-            if ($backgroundApp.MainWindowHandle -ne [IntPtr]::Zero) {
+            if ([JunaDeskWindows]::HasVisibleManagementWindow($backgroundApp.Id)) {
                 throw 'Autostart opened the JunaDesk window.'
             }
             Start-Sleep -Milliseconds 100
@@ -41,7 +81,7 @@ function Test-BackgroundStartup([string] $Command) {
             do {
                 $backgroundApp.Refresh()
                 if ($backgroundApp.HasExited) { throw 'The background instance exited during manual opening.' }
-                if ($backgroundApp.MainWindowHandle -ne [IntPtr]::Zero) { return }
+                if ([JunaDeskWindows]::HasVisibleManagementWindow($backgroundApp.Id)) { return }
                 Start-Sleep -Milliseconds 100
             } while ([DateTime]::UtcNow -lt $deadline)
             throw 'Manual opening did not show the window of the background instance.'

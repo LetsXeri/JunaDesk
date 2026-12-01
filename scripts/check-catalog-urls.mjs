@@ -5,6 +5,24 @@ const catalog = JSON.parse(await readFile(new URL("../catalog.json", import.meta
 assert.equal(catalog.version, 1);
 assert.ok(catalog.entries.length > 0, "The catalog is empty");
 
+const ids = new Set();
+for (const entry of catalog.entries) {
+  assert.match(entry.id, /^[a-z0-9-]+$/);
+  assert.ok(!ids.has(entry.id), `Duplicate catalog ID: ${entry.id}`);
+  ids.add(entry.id);
+  assert.equal(entry.sourceUrl, `https://motionbgs.com/${entry.id}`);
+  assert.match(entry.previewUrl, /^https:\/\/motionbgs\.com\/i\/[^?#]+\.jpg$/);
+  assert.deepEqual(entry.variants.map(({ height }) => height).sort((a, b) => a - b), [1080, 2160]);
+  for (const { sizeMb, url } of entry.variants) {
+    assert.ok(sizeMb > 0 && sizeMb <= 128);
+    assert.match(url, /^https:\/\/motionbgs\.com\/media\/[^?#]+\.mp4$/);
+  }
+}
+if (process.argv.includes("--offline")) {
+  console.log(`Katalogstruktur für ${catalog.entries.length} Einträge geprüft.`);
+  process.exit(0);
+}
+
 const checks = catalog.entries.flatMap((entry) => [
   { url: entry.sourceUrl, label: entry.title, type: "text/html" },
   { url: entry.previewUrl, label: `${entry.title} preview`, type: "image/jpeg" },
@@ -39,10 +57,6 @@ async function check({ url, label, type }) {
   } finally {
     await reader?.cancel().catch(() => {});
   }
-}
-
-for (const entry of catalog.entries) {
-  assert.deepEqual(entry.variants.map(({ height }) => height).sort((a, b) => a - b), [1080, 2160]);
 }
 
 for (let i = 0; i < checks.length; i += 4) {
