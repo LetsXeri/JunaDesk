@@ -1,11 +1,12 @@
 {
   "name": "junadesk",
   "private": true,
-  "version": "0.1.7",
+  "version": "0.1.8",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "test:catalog": "node scripts/check-catalog-urls.mjs",
     "tauri": "tauri",
     "native:mac": "sh scripts/build-macos-helper.sh"
   },

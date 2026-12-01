@@ -1,13 +1,12 @@
-## JunaDesk 0.1.7
+## Neu in JunaDesk 0.1.8
 
-- **Updates direkt in der App:** JunaDesk zeigt die Versionshinweise vor dem Download. Mit **Update installieren** bestätigst du die signierte Installation und siehst den Fortschritt. Zukünftige stabile Releases mit Update-Paket lassen sich auf diesem Weg installieren.
-- **Windows-Wiedergabe:** JunaDesk positioniert laufende Wallpaper nur bei Bedarf neu. Die App fragt die Monitorkonfiguration seltener vollständig ab und hält die Wiedergabefenster hinter den Desktop-Symbolen.
+- **Entdecken:** Importiere vier One-Piece-Fan-Wallpaper von MotionBGS direkt in JunaDesk. Jede Kachel zeigt ein Vorschaubild und bietet 1080p und 4K. Nach dem Import sind die Videos offline verfügbar.
+- **Vorwärts und rückwärts:** Aktiviere die Rückwärtsschleife pro Wallpaper in der Vorschau. Das Video wechselt an beiden Enden die Richtung. So entfällt der Sprung zwischen dem letzten und dem ersten Bild.
+- **Autostart im Hintergrund:** Wenn du den Autostart aktivierst, stellt JunaDesk bei der Anmeldung deine Wallpaper wieder her. Das Hauptfenster öffnet sich erst auf Wunsch. Unter Windows funktioniert die Registrierung auch mit Leerzeichen im Installationspfad.
+- **Updates im Infobereich:** Der Menüpunkt **Updates …** führt auch bei geschlossenem Hauptfenster direkt zu den Update-Einstellungen.
 
-### Einmalige Installation
+### Installation und Update
 
-Installiere v0.1.7 einmal manuell, um den integrierten Updater zu erhalten.
+Wenn JunaDesk bereits installiert ist, öffne **Einstellungen → Updates**. Dort kannst du die Versionshinweise lesen und die Installation starten. Für eine Neuinstallation verwende die **DMG für macOS auf Apple Silicon** oder die **Setup-EXE für Windows x64** unter **Assets**.
 
-- **macOS 14+ mit Apple Silicon:** Öffne die DMG und ziehe JunaDesk in **Programme**. Die App ist ad hoc signiert und ohne Apple-Notarisierung.
-- **Windows 11 ab 24H2 mit x64:** Beende JunaDesk im Infobereich und öffne die Setup-EXE. Wähle beim Upgrade **Do not uninstall**, um die vorhandene Installation zu aktualisieren. Der Installer ist ohne Windows-Authenticode-Signatur.
-
-`SHA256SUMS.txt` enthält die Prüfsummen der Downloads. JunaDesk steht unter MIT.
+Die macOS-App nutzt eine Ad-hoc-Signatur. Der Windows-Installer hat keine Authenticode-Signatur. Die Update-Pakete sind für die integrierte Tauri-Updateprüfung signiert.

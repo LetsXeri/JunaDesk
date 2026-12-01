@@ -8,8 +8,8 @@ JunaDesk bringt eigene animierte Wallpaper auf den Desktop von macOS und Windows
 
 | System | Datei | Installation |
 | --- | --- | --- |
-| macOS 14+ mit Apple Silicon | `JunaDesk-v0.1.7-macOS-arm64.dmg` | DMG öffnen, JunaDesk in **Programme** ziehen und von dort starten. |
-| Windows 11 ab 24H2 mit x64 | `JunaDesk-v0.1.7-Windows-x64.exe` | Setup öffnen und dem Installationsdialog folgen. |
+| macOS 14+ mit Apple Silicon | `JunaDesk-v0.1.8-macOS-arm64.dmg` | DMG öffnen, JunaDesk in **Programme** ziehen und von dort starten. |
+| Windows 11 ab 24H2 mit x64 | `JunaDesk-v0.1.8-Windows-x64.exe` | Setup öffnen und dem Installationsdialog folgen. |
 
 Die macOS-App ist ad hoc signiert und ohne Apple-Notarisierung. Gatekeeper kann den ersten Start blockieren. Für einen Download, dem du vertraust, erklärt Apple die Freigabe über **Systemeinstellungen → Datenschutz & Sicherheit**. Windows-Setups ohne Codesignatur können je nach Windows-Sicherheitsrichtlinie blockiert werden. [Apple Gatekeeper](https://support.apple.com/de-de/102445), [Microsoft SmartScreen und Smart App Control](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
 
@@ -23,7 +23,12 @@ Die Release-Datei `SHA256SUMS.txt` enthält die SHA-256-Prüfsummen. Zum Abgleic
 
 1. Öffne die Bibliothek und ziehe deine Dateien ins Fenster oder klicke auf **Hinzufügen**. JunaDesk kopiert die Quellen in seine Bibliothek und erstellt Vorschaubilder.
 2. Wähle **Aktivieren** auf einer Kachel und wähle den Bildschirm. Unter **Monitore** kannst du Zuweisungen ändern oder den Systemhintergrund wieder anzeigen.
-3. Schließe das Fenster, um JunaDesk im Hintergrund laufen zu lassen. Das Menü bietet **Öffnen**, **Pause/Fortsetzen** und **Beenden**. Vollbildpausen sind standardmäßig aktiv. Autostart, Akkupause und FPS-Limit findest du in den Einstellungen.
+3. Schließe das Fenster, um JunaDesk im Hintergrund laufen zu lassen. Das Menü bietet **Öffnen**, **Pause/Fortsetzen** und **Beenden**. Vollbildpausen sind standardmäßig aktiv.
+4. Aktiviere **Einstellungen → System → Autostart bei der Anmeldung**, damit JunaDesk nach der nächsten Systemanmeldung deine zuletzt zugewiesenen Wallpaper im Hintergrund startet. Das Hauptfenster öffnest du bei Bedarf über das Symbol im Infobereich oder in der Menüleiste.
+
+Unter **Entdecken** findest du ausgewählte Fan-Wallpaper von MotionBGS. Wähle 1080p oder 4K und klicke auf **Importieren**. JunaDesk lädt das vollständige Video direkt von MotionBGS und speichert es in **Meine Wallpaper** für die Offline-Wiedergabe.
+
+Für Videos mit unterschiedlichen Anfangs- und Endbildern kannst du in der **Vorschau** des Wallpapers **Vorwärts und rückwärts** einschalten. JunaDesk bereitet eine Schleife mit Richtungswechseln vor und verwendet sie auf allen diesem Wallpaper zugewiesenen Bildschirmen.
 
 JunaDesk speichert Bibliothek und Einstellungen unter `~/Library/Application Support/io.github.letsxeri.junadesk` auf macOS bzw. `%LOCALAPPDATA%\io.github.letsxeri.junadesk` auf Windows. Zum vollständigen Entfernen zuerst den Autostart ausschalten, JunaDesk beenden, die App entfernen und bei Bedarf den lokalen Datenordner löschen.
 
@@ -42,6 +47,12 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 **Windows:** In einer MSYS2-UCRT64-Shell mit `curl`, `make`, `mingw-w64-ucrt-x86_64-gcc`, `mingw-w64-ucrt-x86_64-nasm` und `mingw-w64-ucrt-x86_64-pkgconf` das Skript `bash scripts/build-ffmpeg.sh` ausführen. Es baut FFmpeg und ffprobe statisch mit libx264. JunaDesk selbst wird mit dem MSVC-Rust-Target gebaut.
 
 Nach dem Vorbereiten der Werkzeuge startet `npm run tauri dev` die App. `npm run tauri build -- -- --locked` baut das Installationspaket des aktuellen Systems. Die Medienprogramme und Hinweise liegen in `src-tauri/resources`. Die vom Build erzeugten Medienquellen liegen in `media-build/sources`.
+
+### Wallpaper-Katalog
+
+Die [Katalogdatei](catalog.json) im Hauptbranch lässt sich unabhängig von App-Releases aktualisieren. JunaDesk lädt sie beim Öffnen von **Entdecken** und verwendet bei einem Fehler die letzte in dieser Sitzung geladene oder die mitgelieferte Liste. Die Vorschaubilder und MP4-Dateien bleiben bei MotionBGS.
+
+`npm run test:catalog` prüft die Quellseiten, Vorschaubilder und Video-Varianten live. Für Bilder und Videos prüft der Test auch die Dateisignatur und liest dafür nur den Dateianfang. GitHub Actions führt den Test bei Katalogänderungen aus. Er lässt sich außerdem manuell unter **Actions → Wallpaper catalog** starten.
 
 ## Updates
 

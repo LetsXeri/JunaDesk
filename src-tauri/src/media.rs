@@ -46,16 +46,16 @@ pub fn binary(resources: &Path, name: &str) -> PathBuf {
 }
 
 fn output(program: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Result<Output> {
-    let output = command(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| {
-            format!(
-                "{} konnte nicht gestartet werden: {error}",
-                program.display()
-            )
-        })?;
+    run(command(program).args(args))
+}
+
+fn run(command: &mut Command) -> Result<Output> {
+    let output = command.stdin(Stdio::null()).output().map_err(|error| {
+        format!(
+            "{} konnte nicht gestartet werden: {error}",
+            command.get_program().to_string_lossy()
+        )
+    })?;
     if output.status.success() {
         return Ok(output);
     }
@@ -73,6 +73,17 @@ pub fn rendition(directory: &Path, fps: Option<u8>) -> PathBuf {
         Some(15) => "video-15.mp4",
         Some(30) => "video-30.mp4",
         _ => "video.mp4",
+    })
+}
+
+pub fn playback_rendition(directory: &Path, fps: Option<u8>, reverse_loop: bool) -> PathBuf {
+    if !reverse_loop {
+        return rendition(directory, fps);
+    }
+    directory.join(match fps {
+        Some(15) => "reverse-loop-15.mp4",
+        Some(30) => "reverse-loop-30.mp4",
+        _ => "reverse-loop.mp4",
     })
 }
 
@@ -223,6 +234,8 @@ pub fn import(
                 name
             },
             extension,
+            reverse_loop: false,
+            catalog_id: None,
         },
         staging,
     ))
@@ -246,9 +259,278 @@ pub fn prepare_limit(
     Ok(())
 }
 
+pub fn prepare_playback(
+    tools: &Tools,
+    directory: &Path,
+    wallpaper: &Wallpaper,
+    fps: Option<u8>,
+) -> Result<()> {
+    prepare_limit(tools, directory, wallpaper, fps)?;
+    if wallpaper.reverse_loop {
+        prepare_reverse_loop(tools, directory, fps)?;
+    }
+    Ok(())
+}
+
+fn probe_stream_field(tools: &Tools, file: &Path, field: &str) -> Result<String> {
+    let result = output(
+        &tools.ffprobe,
+        [
+            OsStr::new("-v"),
+            OsStr::new("error"),
+            OsStr::new("-protocol_whitelist"),
+            OsStr::new("file"),
+            OsStr::new("-select_streams"),
+            OsStr::new("v:0"),
+            OsStr::new("-show_entries"),
+            OsStr::new(field),
+            OsStr::new("-of"),
+            OsStr::new("csv=p=0"),
+            file.as_os_str(),
+        ],
+    )?;
+    Ok(String::from_utf8_lossy(&result.stdout).trim().to_owned())
+}
+
+fn prepare_reverse_loop(tools: &Tools, directory: &Path, fps: Option<u8>) -> Result<()> {
+    let destination = playback_rendition(directory, fps, true);
+    if destination.is_file() {
+        return Ok(());
+    }
+    let source = rendition(directory, fps);
+    let rate = probe_stream_field(tools, &source, "stream=avg_frame_rate")?;
+    let (numerator, denominator) = rate
+        .split_once('/')
+        .and_then(|(n, d)| Some((n.parse::<u32>().ok()?, d.parse::<u32>().ok()?)))
+        .filter(|&(n, d)| n != 0 && d != 0)
+        .ok_or("Die Bildrate des Videos konnte nicht ermittelt werden.")?;
+    let seconds_per_frame = f64::from(denominator) / f64::from(numerator);
+    let timescale = numerator.to_string();
+    let mp4_timing = [
+        "-movie_timescale",
+        &timescale,
+        "-video_track_timescale",
+        &timescale,
+    ];
+
+    // The reverse filter buffers every decoded frame. Encode closed, short GOPs first
+    // so reversing a long or high-resolution wallpaper has a bounded memory cost.
+    const CHUNK_FRAMES: u32 = 16;
+    const ENCODER: [&str; 15] = [
+        "-an", "-sn", "-dn", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt",
+        "yuv420p", "-bf", "0", "-threads", "2",
+    ];
+    let staged = tempfile::Builder::new()
+        .prefix(".junadesk-import-")
+        .tempdir_in(directory.parent().ok_or("Der Wallpaper-Ordner fehlt.")?)
+        .map_err(|error| error.to_string())?;
+    let work = staged.path();
+    let base = [
+        "-v",
+        "error",
+        "-nostdin",
+        "-y",
+        "-protocol_whitelist",
+        "file",
+    ];
+    run(command(&tools.ffmpeg)
+        .current_dir(work)
+        .args(base)
+        .arg("-i")
+        .arg(&source)
+        .args(["-map", "0:v:0", "-vf", &format!("fps={rate}")])
+        .args(ENCODER)
+        .args([
+            "-g",
+            &CHUNK_FRAMES.to_string(),
+            "-sc_threshold",
+            "0",
+            "-f",
+            "segment",
+            "-segment_format_options",
+            &format!("movie_timescale={timescale}:video_track_timescale={timescale}"),
+            "-segment_time",
+            &format!("{:.8}", f64::from(CHUNK_FRAMES) * seconds_per_frame),
+            "-segment_time_delta",
+            &format!("{:.8}", seconds_per_frame / 2.0),
+            "-reset_timestamps",
+            "1",
+            "forward-%09d.mp4",
+        ]))?;
+    let mut forward = fs::read_dir(work)
+        .map_err(|error| error.to_string())?
+        .map(|entry| entry.map(|item| item.file_name()))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|error| error.to_string())?;
+    forward.retain(|name| {
+        name.to_str()
+            .is_some_and(|name| name.starts_with("forward-"))
+    });
+    forward.sort_unstable();
+    let last = forward
+        .len()
+        .checked_sub(1)
+        .ok_or("Die Schleife enthält keine Videobilder.")?;
+    let mut playlist = String::from("ffconcat version 1.0\n");
+    for chunk in &forward {
+        playlist.push_str(&format!("file '{}'\n", chunk.to_string_lossy()));
+    }
+    for (index, chunk) in forward.iter().enumerate().rev() {
+        let mut filter = String::new();
+        if index == 0 || index == last {
+            let frames = probe_stream_field(tools, &work.join(chunk), "stream=nb_frames")?
+                .parse::<usize>()
+                .map_err(|_| "Die Anzahl der Videobilder fehlt.")?;
+            let start = usize::from(index == 0);
+            let end = frames.saturating_sub(usize::from(index == last));
+            if start >= end {
+                continue;
+            }
+            filter = format!("trim=start_frame={start}:end_frame={end},");
+        }
+        filter.push_str("reverse,setpts=PTS-STARTPTS");
+        let reversed = format!("reversed-{index:09}.mp4");
+        run(command(&tools.ffmpeg)
+            .current_dir(work)
+            .args(base)
+            .arg("-i")
+            .arg(chunk)
+            .args(["-map", "0:v:0", "-vf", &filter, "-r", &rate])
+            .args(ENCODER)
+            .args(mp4_timing)
+            .arg(&reversed))?;
+        playlist.push_str(&format!("file '{reversed}'\n"));
+    }
+
+    fs::write(work.join("loop.ffconcat"), playlist).map_err(|error| error.to_string())?;
+    let temporary = NamedTempFile::new_in(directory)
+        .map_err(|error| error.to_string())?
+        .into_temp_path();
+    run(command(&tools.ffmpeg)
+        .current_dir(work)
+        .args(base)
+        .args([
+            "-f",
+            "concat",
+            "-safe",
+            "1",
+            "-i",
+            "loop.ffconcat",
+            "-map",
+            "0:v:0",
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            "-f",
+            "mp4",
+        ])
+        .args(mp4_timing)
+        .arg(&temporary))?;
+    inspect(tools, &temporary, "mp4")?;
+    temporary
+        .persist(destination)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires FFmpeg with libx264 and FFprobe"]
+    fn reverse_loop_plays_frames_in_order_without_repeating_endpoints() {
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let tools = Tools {
+            ffmpeg: binary(&resources, "ffmpeg"),
+            ffprobe: binary(&resources, "ffprobe"),
+        };
+        let workspace = tempfile::tempdir().unwrap();
+        for count in [1, 2, 3, 16, 17, 41] {
+            let directory = workspace.path().join(count.to_string());
+            fs::create_dir(&directory).unwrap();
+            let clip = rendition(&directory, None);
+            output(
+                &tools.ffmpeg,
+                [
+                    OsStr::new("-v"),
+                    OsStr::new("error"),
+                    OsStr::new("-f"),
+                    OsStr::new("lavfi"),
+                    OsStr::new("-i"),
+                    OsStr::new("color=black:s=32x32:r=30"),
+                    OsStr::new("-vf"),
+                    OsStr::new("geq=lum='16+4*N':cb=128:cr=128"),
+                    OsStr::new("-frames:v"),
+                    OsStr::new(&count.to_string()),
+                    OsStr::new("-c:v"),
+                    OsStr::new("libx264"),
+                    clip.as_os_str(),
+                ],
+            )
+            .unwrap();
+            let shades = |file: &Path| {
+                output(
+                    &tools.ffmpeg,
+                    [
+                        OsStr::new("-v"),
+                        OsStr::new("error"),
+                        OsStr::new("-i"),
+                        file.as_os_str(),
+                        OsStr::new("-pix_fmt"),
+                        OsStr::new("gray"),
+                        OsStr::new("-fps_mode"),
+                        OsStr::new("passthrough"),
+                        OsStr::new("-f"),
+                        OsStr::new("rawvideo"),
+                        OsStr::new("-"),
+                    ],
+                )
+                .unwrap()
+                .stdout
+                .chunks_exact(32 * 32)
+                .map(|frame| frame[0])
+                .collect::<Vec<_>>()
+            };
+            let assert_order = |fps| {
+                let original = shades(&rendition(&directory, fps));
+                let reversed = shades(&playback_rendition(&directory, fps, true));
+                let expected = original.iter().chain(
+                    original
+                        .iter()
+                        .rev()
+                        .skip(1)
+                        .take(original.len().saturating_sub(2)),
+                );
+                assert_eq!(
+                    reversed.len(),
+                    original.len() + original.len().saturating_sub(2)
+                );
+                assert!(
+                    reversed
+                        .iter()
+                        .zip(expected)
+                        .all(|(actual, expected)| actual.abs_diff(*expected) <= 2),
+                    "wrong frame order for {count} frames at {fps:?}"
+                );
+            };
+            let wallpaper = Wallpaper {
+                id: String::new(),
+                name: "Test".into(),
+                extension: "mp4".into(),
+                reverse_loop: true,
+                catalog_id: None,
+            };
+            prepare_playback(&tools, &directory, &wallpaper, None).unwrap();
+            assert_order(None);
+            if count == 41 {
+                fs::copy(&clip, directory.join("original.mp4")).unwrap();
+                prepare_playback(&tools, &directory, &wallpaper, Some(15)).unwrap();
+                assert_order(Some(15));
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires FFmpeg with libx264 and FFprobe"]

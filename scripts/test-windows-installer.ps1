@@ -17,9 +17,48 @@ function Invoke-Setup([string] $Path, [string] $Arguments) {
     if ($process.ExitCode -ne 0) { throw "$Path exited with $($process.ExitCode)." }
 }
 
+function Test-BackgroundStartup([string] $Command) {
+    # Start the same executable and argument that Windows reads from the Run entry.
+    $entry = [regex]::Match($Command, '^"(?<path>[^"]+)" (?<argument>--background)$')
+    if (!$entry.Success) { throw 'The recorded autostart command could not be parsed.' }
+    $path = $entry.Groups['path'].Value
+    $backgroundApp = Start-Process -FilePath $path -ArgumentList $entry.Groups['argument'].Value -PassThru
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(3)
+        do {
+            $backgroundApp.Refresh()
+            if ($backgroundApp.HasExited) { throw "Autostart exited with $($backgroundApp.ExitCode)." }
+            if ($backgroundApp.MainWindowHandle -ne [IntPtr]::Zero) {
+                throw 'Autostart opened the JunaDesk window.'
+            }
+            Start-Sleep -Milliseconds 100
+        } while ([DateTime]::UtcNow -lt $deadline)
+
+        # A regular launch should open the window of the existing background instance.
+        $manualLaunch = Start-Process -FilePath $path -PassThru
+        try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            do {
+                $backgroundApp.Refresh()
+                if ($backgroundApp.HasExited) { throw 'The background instance exited during manual opening.' }
+                if ($backgroundApp.MainWindowHandle -ne [IntPtr]::Zero) { return }
+                Start-Sleep -Milliseconds 100
+            } while ([DateTime]::UtcNow -lt $deadline)
+            throw 'Manual opening did not show the window of the background instance.'
+        } finally {
+            if (!$manualLaunch.HasExited) { Stop-Process -Id $manualLaunch.Id }
+        }
+    } finally {
+        if (!$backgroundApp.HasExited) {
+            Stop-Process -Id $backgroundApp.Id
+            $backgroundApp.WaitForExit()
+        }
+    }
+}
+
 $installerPath = (Resolve-Path -LiteralPath $Installer).Path
 if ($env:SIGN_WINDOWS -eq "true") { Assert-ValidSignature $installerPath }
-$installDir = Join-Path $env:RUNNER_TEMP 'JunaDesk-InstallTest'
+$installDir = Join-Path $env:RUNNER_TEMP 'JunaDesk Install Test'
 
 $appPath = Join-Path $installDir 'junadesk.exe'
 $uninstaller = Join-Path $installDir 'uninstall.exe'
@@ -31,7 +70,14 @@ if ((Get-FileHash -LiteralPath $previousSetup -Algorithm SHA256).Hash -ne $previ
 }
 Invoke-Setup $previousSetup "/S /D=$installDir"
 if (!(Test-Path -LiteralPath $appPath -PathType Leaf)) { throw 'v0.1.3 was not installed.' }
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+if (!(Test-Path -LiteralPath $runKey)) { New-Item -Path $runKey | Out-Null }
+Set-ItemProperty -LiteralPath $runKey -Name JunaDesk -Value "$appPath --background"
 Invoke-Setup $installerPath "/S /UPDATE /D=$installDir"
+$startupCommand = Get-ItemPropertyValue -LiteralPath $runKey -Name JunaDesk
+if ($startupCommand -ne ('"{0}" --background' -f $appPath)) {
+    throw 'Setup did not repair the existing autostart command.'
+}
 
 foreach ($path in @('junadesk.exe', 'uninstall.exe', 'tools/ffmpeg.exe', 'tools/ffprobe.exe')) {
     $file = Join-Path $installDir $path
@@ -45,6 +91,7 @@ if ((Test-Path -LiteralPath (Join-Path $installDir 'tools/mpv.exe')) -or
 & (Join-Path $installDir 'tools/ffmpeg.exe') -version
 if ($LASTEXITCODE -ne 0) { throw 'Installed FFmpeg could not start.' }
 
+Test-BackgroundStartup $startupCommand
 Invoke-Setup $uninstaller '/S'
 if ((Test-Path -LiteralPath $appPath) -or (Test-Path -LiteralPath $uninstaller)) {
     throw 'Uninstaller left JunaDesk installed.'

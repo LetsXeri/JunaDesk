@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{ipc::Channel, menu::MenuItem, AppHandle, Emitter, Manager, State, Wry};
@@ -107,6 +110,7 @@ pub struct Updates {
     path: PathBuf,
     installed: Version,
     activity: Mutex<Activity>,
+    settings_requested: AtomicBool,
     client: Result<reqwest::Client>,
     menu: MenuItem<Wry>,
 }
@@ -366,6 +370,7 @@ pub fn init(app: &AppHandle, root: &Path, menu: MenuItem<Wry>) {
             checking: false,
             installing: false,
         }),
+        settings_requested: AtomicBool::new(false),
         client,
         menu,
     });
@@ -538,8 +543,16 @@ pub async fn install_update(
 }
 
 pub fn open_from_tray(app: &AppHandle) {
+    app.state::<Updates>()
+        .settings_requested
+        .store(true, Ordering::Release);
     crate::show_window(app);
     let _ = app.emit("show-update-settings", ());
+}
+
+#[tauri::command]
+pub fn take_settings_request(updates: State<'_, Updates>) -> bool {
+    updates.settings_requested.swap(false, Ordering::AcqRel)
 }
 
 #[cfg(test)]

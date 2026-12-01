@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod catalog;
 mod media;
 mod model;
 mod platform;
@@ -24,7 +25,10 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, RunEvent, State, WindowEvent,
 };
+#[cfg(not(windows))]
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+
+const BACKGROUND_ARGUMENT: &str = "--background";
 
 struct Store {
     root: PathBuf,
@@ -36,6 +40,7 @@ struct Store {
     manual_pause: AtomicBool,
     stopping: AtomicBool,
     worker: Mutex<Option<JoinHandle<()>>>,
+    main_window_creation: Mutex<()>,
 }
 
 #[derive(Serialize)]
@@ -86,10 +91,16 @@ fn changed(app: &AppHandle) {
 #[tauri::command]
 fn wallpaper_preview(store: State<'_, Arc<Store>>, id: String) -> Result<PathBuf> {
     let library = store.library.lock().unwrap();
-    if !library.wallpapers.iter().any(|item| item.id == id) {
-        return Err("Das Wallpaper wurde nicht gefunden.".into());
-    }
-    let path = media::rendition(&store.media_root.join(id), None);
+    let wallpaper = library
+        .wallpapers
+        .iter()
+        .find(|item| item.id == id)
+        .ok_or("Das Wallpaper wurde nicht gefunden.")?;
+    let path = media::playback_rendition(
+        &store.media_root.join(id),
+        library.settings.fps.filter(|_| wallpaper.reverse_loop),
+        wallpaper.reverse_loop,
+    );
     path.is_file().then_some(path).ok_or_else(|| {
         "Die Vorschau-Datei fehlt. Importiere das Wallpaper bei Bedarf erneut.".into()
     })
@@ -121,6 +132,29 @@ fn get_snapshot(store: State<'_, Arc<Store>>) -> Snapshot {
     snapshot(&store)
 }
 
+// The caller holds the media operation lock while preparing and committing the import.
+fn import_file(
+    app: &AppHandle,
+    store: &Store,
+    source: &Path,
+    fps: Option<u8>,
+    configure: impl FnOnce(&mut model::Wallpaper),
+) -> Result<()> {
+    let (mut wallpaper, staging) = media::import(&store.tools, &store.media_root, source, fps)?;
+    configure(&mut wallpaper);
+    let destination = store.media_root.join(&wallpaper.id);
+    fs::rename(staging.path(), &destination).map_err(|error| error.to_string())?;
+    if let Err(error) = edit(store, |library| {
+        library.wallpapers.push(wallpaper);
+        Ok(())
+    }) {
+        let _ = fs::remove_dir_all(destination);
+        return Err(error);
+    }
+    changed(app);
+    Ok(())
+}
+
 #[tauri::command]
 async fn import_wallpapers(app: AppHandle, paths: Vec<PathBuf>) -> Result<Vec<ImportResult>> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -135,21 +169,7 @@ async fn import_wallpapers(app: AppHandle, paths: Vec<PathBuf>) -> Result<Vec<Im
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                let result = (|| -> Result<()> {
-                    let (wallpaper, staging) =
-                        media::import(&store.tools, &store.media_root, &source, fps)?;
-                    let destination = store.media_root.join(&wallpaper.id);
-                    fs::rename(staging.path(), &destination).map_err(|e| e.to_string())?;
-                    if let Err(error) = edit(&store, |library| {
-                        library.wallpapers.push(wallpaper);
-                        Ok(())
-                    }) {
-                        let _ = fs::remove_dir_all(destination);
-                        return Err(error);
-                    }
-                    changed(&app);
-                    Ok(())
-                })();
+                let result = import_file(&app, &store, &source, fps, |_| {});
                 ImportResult {
                     file,
                     error: result.err(),
@@ -242,6 +262,38 @@ async fn delete_wallpaper(app: AppHandle, id: String) -> Result<()> {
 }
 
 #[tauri::command]
+async fn set_reverse_loop(app: AppHandle, id: String, enabled: bool) -> Result<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Arc<Store>>();
+        let _operation = store.media_operation.lock().unwrap();
+        let (mut wallpaper, fps) = {
+            let library = store.library.lock().unwrap();
+            let wallpaper = library
+                .wallpapers
+                .iter()
+                .find(|item| item.id == id)
+                .ok_or("Das Wallpaper wurde nicht gefunden.")?;
+            (wallpaper.clone(), library.settings.fps)
+        };
+        wallpaper.reverse_loop = enabled;
+        media::prepare_playback(&store.tools, &store.media_root.join(&id), &wallpaper, fps)?;
+        edit(&store, |library| {
+            let wallpaper = library
+                .wallpapers
+                .iter_mut()
+                .find(|item| item.id == id)
+                .ok_or("Das Wallpaper wurde nicht gefunden.")?;
+            wallpaper.reverse_loop = enabled;
+            Ok(())
+        })?;
+        changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn set_fps(app: AppHandle, fps: Option<u8>) -> Result<()> {
     if !matches!(fps, None | Some(15 | 30)) {
         return Err("Unterstützt werden 15 FPS, 30 FPS oder kein Limit.".into());
@@ -254,7 +306,7 @@ async fn set_fps(app: AppHandle, fps: Option<u8>) -> Result<()> {
             return Ok(());
         }
         for wallpaper in &library.wallpapers {
-            media::prepare_limit(
+            media::prepare_playback(
                 &store.tools,
                 &store.media_root.join(&wallpaper.id),
                 wallpaper,
@@ -273,6 +325,7 @@ async fn set_fps(app: AppHandle, fps: Option<u8>) -> Result<()> {
     .map_err(|e| e.to_string())?
 }
 
+#[cfg(not(windows))]
 fn set_autostart(app: &AppHandle, enabled: bool) -> Result<()> {
     let manager = app.autolaunch();
     if enabled {
@@ -281,6 +334,27 @@ fn set_autostart(app: &AppHandle, enabled: bool) -> Result<()> {
         manager.disable()
     }
     .map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn set_autostart(app: &AppHandle, enabled: bool) -> Result<()> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let path = exe
+        .to_str()
+        .ok_or("Der Installationspfad kann nicht als Autostart registriert werden.")?;
+    // The Windows Run entry is a command line. Quote the executable separately.
+    let manager = auto_launch::AutoLaunch::new(
+        &app.package_info().name,
+        &format!("\"{path}\""),
+        auto_launch::WindowsEnableMode::CurrentUser,
+        &[BACKGROUND_ARGUMENT],
+    );
+    if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    }
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -308,11 +382,50 @@ fn set_option(app: AppHandle, option: String, enabled: bool) -> Result<()> {
 }
 
 fn show_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    open_main_window(app, false);
+}
+
+fn open_main_window(app: &AppHandle, startup_intro: bool) {
+    let app = app.clone();
+    // WebView2 window creation must not block the Windows event handler.
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(store) = app.try_state::<Arc<Store>>() else {
+            return;
+        };
+        let _creation = store.main_window_creation.lock().unwrap();
+        let window = match app.get_webview_window("main") {
+            Some(window) => window,
+            None => match create_main_window(&app, startup_intro) {
+                Ok(window) => window,
+                Err(error) => {
+                    eprintln!("JunaDesk-Fenster konnte nicht geöffnet werden: {error}");
+                    return;
+                }
+            },
+        };
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    });
+}
+
+fn create_main_window(app: &AppHandle, startup_intro: bool) -> Result<tauri::WebviewWindow> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .ok_or("Fensterkonfiguration für JunaDesk fehlt.")?;
+    let mut builder =
+        tauri::WebviewWindowBuilder::from_config(app, config).map_err(|error| error.to_string())?;
+    if startup_intro {
+        let launch_id = uuid::Uuid::new_v4();
+        builder = builder.initialization_script(format!(
+            "if (window === window.top) window.__JUNADESK_STARTUP__ = '{launch_id}';"
+        ));
     }
+    builder.build().map_err(|error| error.to_string())
 }
 
 fn toggle_pause(app: &AppHandle, pause_item: &MenuItem<tauri::Wry>) {
@@ -342,13 +455,13 @@ fn desktop_loop(app: AppHandle, store: Arc<Store>, resources: PathBuf) {
                 let Some(id) = library.assignments.get(&monitor.id) else {
                     continue;
                 };
-                if !library
+                let Some(wallpaper) = library
                     .wallpapers
                     .iter()
-                    .any(|wallpaper| wallpaper.id == *id)
-                {
+                    .find(|wallpaper| wallpaper.id == *id)
+                else {
                     continue;
-                }
+                };
                 let reason = pause_reason(
                     &library.settings,
                     manual_pause,
@@ -359,7 +472,11 @@ fn desktop_loop(app: AppHandle, store: Arc<Store>, resources: PathBuf) {
                     pause_reasons.insert(monitor.id.clone(), reason);
                 }
                 let target = Playback {
-                    path: media::rendition(&store.media_root.join(id), library.settings.fps),
+                    path: media::playback_rendition(
+                        &store.media_root.join(id),
+                        library.settings.fps,
+                        wallpaper.reverse_loop,
+                    ),
                     paused: reason.is_some(),
                 };
                 if observation.rendered.get(&monitor.id) == Some(&target) {
@@ -430,31 +547,39 @@ fn main() {
         unsafe { SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS) };
     }
 
-    let background = std::env::args().any(|argument| argument == "--background");
+    let background = std::env::args_os().any(|argument| argument == BACKGROUND_ARGUMENT);
     let builder = tauri::Builder::default().plugin(tauri_plugin_single_instance::init(
         |app, arguments, _| {
-            if !arguments.iter().any(|argument| argument == "--background") {
+            if !arguments
+                .iter()
+                .any(|argument| argument == BACKGROUND_ARGUMENT)
+            {
                 show_window(app);
             }
         },
     ));
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_notification::init());
+    #[cfg(not(windows))]
+    let builder = builder.plugin(tauri_plugin_autostart::init(
+        MacosLauncher::LaunchAgent,
+        Some(vec![BACKGROUND_ARGUMENT]),
+    ));
     let app = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_autostart::init(
-            MacosLauncher::LaunchAgent,
-            Some(vec!["--background"]),
-        ))
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             wallpaper_preview,
             reveal_wallpaper,
             import_wallpapers,
+            catalog::get_wallpaper_catalog,
+            catalog::import_catalog_wallpaper,
+            catalog::open_catalog_source,
             rename_wallpaper,
             assign_wallpaper,
             delete_wallpaper,
+            set_reverse_loop,
             set_fps,
             set_option,
             updates::get_update_status,
@@ -462,6 +587,7 @@ fn main() {
             updates::set_update_option,
             updates::open_update_release,
             updates::install_update,
+            updates::take_settings_request,
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -494,24 +620,10 @@ fn main() {
                 manual_pause: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
                 worker: Mutex::new(None),
+                main_window_creation: Mutex::new(()),
             });
             app.manage(store.clone());
-            let window_config = app
-                .config()
-                .app
-                .windows
-                .iter()
-                .find(|window| window.label == "main")
-                .ok_or("Fensterkonfiguration für JunaDesk fehlt.")?;
-            let mut window = tauri::WebviewWindowBuilder::from_config(app, window_config)?;
-            if !background {
-                // Give the first React render its startup state before any page script runs.
-                let launch_id = uuid::Uuid::new_v4();
-                window = window.initialization_script(format!(
-                    "if (window === window.top) window.__JUNADESK_STARTUP__ = '{launch_id}';"
-                ));
-            }
-            window.build()?;
+            app.manage(Mutex::new(catalog::bundled()?));
             let open = MenuItem::with_id(app, "open", "Öffnen", true, None::<&str>)?;
             let pause = MenuItem::with_id(app, "pause", "Pause", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Beenden", true, None::<&str>)?;
@@ -559,7 +671,7 @@ fn main() {
                 desktop_loop(desktop_app, desktop_store, resources)
             }));
             if !background {
-                show_window(app.handle());
+                open_main_window(app.handle(), true);
             }
             Ok(())
         })

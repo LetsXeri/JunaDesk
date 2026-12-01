@@ -9,7 +9,7 @@ import brand from "./brand.png";
 import aurora from "./aurora.jpg";
 import "./styles.css";
 
-type Wallpaper = { id: string; name: string; extension: string };
+type Wallpaper = { id: string; name: string; extension: string; reverseLoop?: boolean; catalogId?: string };
 type Monitor = { id: string; name: string; width: number; height: number; x: number; y: number; primary: boolean; fullscreen: boolean };
 type Settings = { fullscreenPause: boolean; batteryPause: boolean; autostart: boolean; fps: 15 | 30 | null };
 type Status = { monitors: Monitor[]; onBattery: boolean; manualPause: boolean; errors: Record<string, string>; pauseReasons: Record<string, string>; desktopError: string | null; hasBattery?: boolean | null; readyWallpapers?: Record<string, string> };
@@ -19,8 +19,12 @@ type UpdateProgress = { phase: "preparing" | "verifying" | "installing" }
   | { phase: "downloading"; downloaded: number; total: number | null };
 type UpdateOption = "automaticChecks" | "systemNotifications";
 type ImportResult = { file: string; error: string | null };
-type Page = "Bibliothek" | "Monitore" | "Einstellungen";
-type IconName = "library" | "monitor" | "settings" | "plus" | "upload" | "edit" | "trash" | "play" | "close" | "check" | "info" | "search" | "image" | "power" | "download";
+type CatalogVariant = { height: number; sizeMb: number };
+type CatalogEntry = { id: string; title: string; previewUrl: string; variants: CatalogVariant[] };
+type Catalog = { title: string; entries: CatalogEntry[] };
+type CatalogProgress = { phase: "downloading"; downloaded: number; total: number | null } | { phase: "importing" };
+type Page = "Bibliothek" | "Entdecken" | "Monitore" | "Einstellungen";
+type IconName = "library" | "monitor" | "settings" | "plus" | "upload" | "edit" | "trash" | "play" | "close" | "check" | "info" | "search" | "image" | "power" | "download" | "compass";
 type Modal = { kind: "assign" | "rename" | "delete" | "preview"; item: Wallpaper }
   | { kind: "monitor"; monitor: Monitor }
   | { kind: "update"; version: string; notes: string | null };
@@ -37,6 +41,7 @@ function displayState(status: Status, id: string, wallpaperId: string | undefine
 }
 
 const glyphs: Record<IconName, ReactNode> = {
+  compass: <><circle cx="12" cy="12" r="9"/><path d="m15.8 8.2-2 5.6-5.6 2 2-5.6Z"/></>,
   library: <><rect x="3" y="3" width="7" height="7" rx="1.3"/><rect x="14" y="3" width="7" height="7" rx="1.3"/><rect x="3" y="14" width="7" height="7" rx="1.3"/><rect x="14" y="14" width="7" height="7" rx="1.3"/></>,
   monitor: <><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></>,
   settings: <><path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="9" cy="17" r="2"/></>,
@@ -62,7 +67,7 @@ function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-const navigation: [Page, IconName][] = [["Bibliothek", "library"], ["Monitore", "monitor"], ["Einstellungen", "settings"]];
+const navigation: [Page, IconName][] = [["Bibliothek", "library"], ["Entdecken", "compass"], ["Monitore", "monitor"], ["Einstellungen", "settings"]];
 
 const reducedMotion = "(prefers-reduced-motion: reduce)";
 
@@ -83,6 +88,10 @@ const showStartupIntro = consumeStartupIntro();
 function App() {
   const [page, setPage] = useState<Page>("Bibliothek");
   const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [catalog, setCatalog] = useState<Catalog>();
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogRetry, setCatalogRetry] = useState(0);
+  const [catalogImport, setCatalogImport] = useState<{ id: string; progress?: CatalogProgress }>();
   const [updates, setUpdates] = useState<UpdateStatus>();
   const [updateFeedback, setUpdateFeedback] = useState<{ text: string; error?: boolean }>();
   const [updateBusy, setUpdateBusy] = useState(false);
@@ -137,6 +146,17 @@ function App() {
     setPage(next);
   };
 
+  useEffect(() => {
+    if (page !== "Entdecken") return;
+    let current = true;
+    setCatalogError("");
+    void invoke<Catalog>("get_wallpaper_catalog").then(
+      (next) => { if (current) setCatalog(next); },
+      (error) => { if (current) setCatalogError(errorText(error)); },
+    );
+    return () => { current = false; };
+  }, [page, catalogRetry]);
+
   const refreshUpdates = useCallback(async () => {
     const request = ++updateRefreshNumber.current;
     try {
@@ -186,6 +206,28 @@ function App() {
     }
   }, [refresh]);
 
+  const importCatalog = (entry: CatalogEntry, height: number) => run(
+    `„${entry.title}“ wird übernommen …`,
+    async () => {
+      setCatalogImport({ id: entry.id });
+      const progress = new Channel<CatalogProgress>((next) => setCatalogImport({ id: entry.id, progress: next }));
+      try {
+        await invoke("import_catalog_wallpaper", { id: entry.id, height, progress });
+        setNotice({ text: `„${entry.title}“ wurde in Meine Wallpaper importiert.` });
+      } finally {
+        setCatalogImport(undefined);
+      }
+    },
+  );
+
+  const openCatalogSource = async (id: string) => {
+    try {
+      await invoke("open_catalog_source", { id });
+    } catch (error) {
+      setNotice({ text: errorText(error), error: true });
+    }
+  };
+
   const importPaths = useCallback(async (paths: string[]) => {
     if (!paths.length) return;
     if (activeOperation.current) {
@@ -222,27 +264,32 @@ function App() {
       if (alive) subscriptions.push(unlisten);
       else unlisten();
     };
+    const openRequestedSettings = async () => {
+      if (!await invoke<boolean>("take_settings_request") || !alive) return;
+      if (updatesPanel.current) {
+        updatesPanel.current.scrollIntoView({ block: "start" });
+        updatesPanel.current.focus({ preventScroll: true });
+      } else {
+        scrollToUpdates.current = true;
+        setPage("Einstellungen");
+      }
+    };
     void Promise.all([
       register(listen("library-changed", () => { void refresh(); })),
       register(listen<Status>("desktop-changed", () => { void refresh(); })),
       register(listen("updates-changed", () => { void refreshUpdates(); })),
       register(listen("show-update-settings", () => {
-        if (updatesPanel.current) {
-          updatesPanel.current.scrollIntoView({ block: "start" });
-          updatesPanel.current.focus({ preventScroll: true });
-        } else {
-          scrollToUpdates.current = true;
-          setPage("Einstellungen");
-        }
+        void openRequestedSettings().catch(error => { if (alive) setStartupError(errorText(error)); });
       })),
       register(getCurrentWebview().onDragDropEvent(({ payload }) => {
         setDragging(payload.type === "over" || payload.type === "enter");
         if (payload.type === "drop") void importPaths(payload.paths);
       })),
-    ]).then(() => {
+    ]).then(async () => {
       if (alive) {
         void refresh();
         void refreshUpdates();
+        await openRequestedSettings();
       }
     })
       .catch((error: unknown) => { if (alive) setStartupError(errorText(error)); });
@@ -358,7 +405,7 @@ function App() {
   const settingRows: [keyof Omit<Settings, "fps">, string, string][] = [
     ["fullscreenPause", "Bei Vollbild pausieren", "Pausiert das Wallpaper auf dem Bildschirm mit der Vollbildanwendung."],
     ["batteryPause", "Bei Akkubetrieb pausieren", "Pausiert alle Wallpaper, solange der Computer im Akkubetrieb ist."],
-    ["autostart", "Bei der Anmeldung starten", "Stellt deine Wallpaper nach der Systemanmeldung im Hintergrund wieder her."],
+    ["autostart", "Autostart bei der Anmeldung", "Startet die zuletzt zugewiesenen Wallpaper im Hintergrund. Das JunaDesk-Fenster bleibt geschlossen."],
   ];
 
   return <div className="layout">
@@ -464,6 +511,29 @@ function App() {
           </div>
         </section>)}
 
+      {snapshot && page === "Entdecken" && <>
+        {catalogError && <div className="banner error" role="alert"><Icon name="info" /><span>{catalogError}</span>
+          <button className="button secondary" onClick={() => setCatalogRetry((count) => count + 1)}>Erneut versuchen</button>
+        </div>}
+        {!catalog && !catalogError && <div className="loading-panel" role="status">Katalog wird geladen …</div>}
+        {catalog && <section className="collection" aria-label={catalog.title}>
+          <div className="catalog-heading"><h2>{catalog.title}</h2><small>Fan-Wallpaper von MotionBGS</small></div>
+          <div className="cards">
+            {catalog.entries.map((entry, index) => <CatalogCard
+              key={entry.id}
+              entry={entry}
+              animate={index < 8}
+              imported={items.some((item) => item.catalogId === entry.id)}
+              importing={catalogImport?.id === entry.id}
+              progress={catalogImport?.id === entry.id ? catalogImport.progress : undefined}
+              disabled={!!busy}
+              onImport={(height) => void importCatalog(entry, height)}
+              onSource={() => void openCatalogSource(entry.id)}
+            />)}
+          </div>
+        </section>}
+      </>}
+
       {snapshot && page === "Monitore" && <>
         {monitors.length === 0 && <div className="empty-panel"><Icon name="monitor" size={24} /><h2>Keine Bildschirme verfügbar</h2>
           <p>Verbinde einen Bildschirm oder prüfe die Anzeigeeinstellungen.</p></div>}
@@ -544,9 +614,14 @@ function App() {
         items={items} previewFor={previewFor} assignment={library?.assignments[modal.monitor.id]}
         disabled={!!busy} error={notice?.error ? notice.text : undefined} onClose={closeModal}
         onConfirm={(id) => void applyWallpaper(modal.monitor.id, id)} /> :
-        modal.kind === "preview" ? <PreviewDialog key={modal.item.id} item={modal.item} poster={previewFor(modal.item.id)}
+        modal.kind === "preview" ? <PreviewDialog key={modal.item.id}
+          item={items.find(({ id }) => id === modal.item.id) ?? modal.item} poster={previewFor(modal.item.id)}
           assignedNames={attached.filter(({ id }) => library?.assignments[id] === modal.item.id).map(({ name }) => name)}
           disabled={!!busy} canAssign={!!monitors.length} onClose={closeModal}
+          operationError={notice?.error ? notice.text : undefined}
+          preparingLoop={busy === "Rückwärtsschleife wird vorbereitet …"}
+          onReverseLoop={(enabled) => void run(enabled ? "Rückwärtsschleife wird vorbereitet …" : "Wiedergabe wird gespeichert …",
+            () => invoke("set_reverse_loop", { id: modal.item.id, enabled }))}
           onAction={(kind) => showModal({ kind, item: modal.item })} /> :
         <WallpaperDialog key={modal.kind + modal.item.id} modal={{ kind: modal.kind, item: modal.item }} monitors={monitors}
           assignedNames={Object.entries(library?.assignments ?? {}).filter(([, id]) => id === modal.item.id)
@@ -595,6 +670,49 @@ function MonitorPoster({ assigned, src }: { assigned: boolean; src?: string }) {
   </div>;
 }
 
+const sizeFormatter = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 1 });
+
+function CatalogCard({ entry, animate, imported, importing, progress, disabled, onImport, onSource }: {
+  entry: CatalogEntry;
+  animate: boolean;
+  imported: boolean;
+  importing: boolean;
+  progress?: CatalogProgress;
+  disabled: boolean;
+  onImport: (height: number) => void;
+  onSource: () => void;
+}) {
+  const [height, setHeight] = useState(1080);
+  const downloading = progress?.phase === "downloading";
+  const percent = downloading && progress.total ? Math.min(100, Math.floor(progress.downloaded / progress.total * 100)) : undefined;
+  return <article className="card" data-enter={animate || undefined}>
+    <div className="preview">
+      <Poster src={entry.previewUrl} />
+      {imported && <span className="status-badge active">Importiert</span>}
+    </div>
+    <div className="card-body">
+      <div className="card-title"><h3 title={entry.title}>{entry.title}</h3></div>
+      {!imported && <label className="sort-control catalog-quality">
+        <span className="sr-only">Auflösung für {entry.title}</span>
+        <select value={height} disabled={disabled} onChange={(event) => setHeight(Number(event.target.value))}>
+          {entry.variants.map(({ height: resolution, sizeMb }) => <option key={resolution} value={resolution}>
+            {resolution === 2160 ? "4K" : "1080p"} · {sizeFormatter.format(sizeMb)} MB
+          </option>)}
+        </select>
+      </label>}
+      <div className="card-actions">
+        <button className="button secondary" aria-label={`${entry.title} auf MotionBGS öffnen`} onClick={onSource}>MotionBGS</button>
+        {!imported && <button className="button primary" disabled={disabled} aria-label={`${entry.title} importieren`}
+          onClick={() => onImport(height)}><Icon name="download" size={16} />Importieren</button>}
+      </div>
+      {importing && <div className="catalog-progress" role="status">
+        <span>{progress?.phase === "importing" ? "Wird importiert …" : percent === undefined ? "Wird heruntergeladen …" : `Download · ${percent} %`}</span>
+        {downloading && <progress aria-label="Downloadfortschritt" max={100} value={percent} />}
+      </div>}
+    </div>
+  </article>;
+}
+
 function Poster({ src }: { src?: string }) {
   const [failedSrc, setFailedSrc] = useState<string>();
   if (!src || src === failedSrc) return <div className="poster-fallback">
@@ -638,9 +756,10 @@ function UpdateDialog({ version, notes, available, busy, onClose, onConfirm }: {
   </Dialog>;
 }
 
-function PreviewDialog({ item, poster, assignedNames, disabled, canAssign, onClose, onAction }: {
+function PreviewDialog({ item, poster, assignedNames, disabled, canAssign, onClose, onAction, operationError, preparingLoop, onReverseLoop }: {
   item: Wallpaper; poster?: string; assignedNames: string[]; disabled: boolean; canAssign: boolean;
   onClose: () => void; onAction: (kind: "assign" | "rename" | "delete") => void;
+  operationError?: string; preparingLoop: boolean; onReverseLoop: (enabled: boolean) => void;
 }) {
   const [path, setPath] = useState<string>();
   const [error, setError] = useState("");
@@ -659,6 +778,11 @@ function PreviewDialog({ item, poster, assignedNames, disabled, canAssign, onClo
     };
   }, []);
 
+  useEffect(() => {
+    setPath(undefined);
+    setError("");
+  }, [item.reverseLoop]);
+
   const play = async () => {
     setError("");
     setLoading(true);
@@ -674,15 +798,19 @@ function PreviewDialog({ item, poster, assignedNames, disabled, canAssign, onClo
 
   return <Dialog title={item.name} onClose={onClose} wide>
     <div className="detail-preview">
-      {path ? <video ref={video} src={path} poster={poster} controls autoPlay muted playsInline preload="metadata"
+      {path ? <video ref={video} src={path} poster={poster} controls autoPlay muted playsInline loop={item.reverseLoop} preload="metadata"
         onError={() => { setPath(undefined); setError("Das Video kann in dieser Vorschau nicht abgespielt werden."); }} />
         : <Poster src={poster} />}
     </div>
     <div className="detail-meta"><span>{item.extension.toUpperCase()}</span>
       {assignedNames.length > 0 && <span>Zugewiesen an {assignedNames.join(", ")}</span>}</div>
-    {error && <p className="banner error" role="alert">{error}</p>}
+    {(operationError || error) && <p className="banner error" role="alert">{operationError || error}</p>}
+    <Setting title="Vorwärts und rückwärts"
+      description="Spielt das Video abwechselnd in beide Richtungen."
+      checked={!!item.reverseLoop} disabled={disabled || loading} onChange={onReverseLoop} />
+    {preparingLoop && <p className="banner pending" role="status"><span className="spinner" />Rückwärtsschleife wird vorbereitet …</p>}
     <div className="detail-actions">
-      {!path && <button className="button secondary" disabled={loading} onClick={() => void play()}>
+      {!path && <button className="button secondary" disabled={loading || disabled} onClick={() => void play()}>
         <Icon name="play" size={16} />{loading ? "Vorschau lädt …" : "Abspielen"}</button>}
       <button className="button secondary" onClick={() => void invoke("reveal_wallpaper", { id: item.id }).catch((failure) => {
         if (mounted.current) setError(errorText(failure));

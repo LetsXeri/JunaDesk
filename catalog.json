@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "title": "One Piece",
+  "entries": [
+    {
+      "id": "straw-hat-luffy",
+      "title": "Straw Hat Luffy",
+      "sourceUrl": "https://motionbgs.com/straw-hat-luffy",
+      "previewUrl": "https://motionbgs.com/i/c/960x540/media/1962/straw-hat-luffy.jpg",
+      "variants": [
+        {
+          "height": 1080,
+          "sizeMb": 5.9,
+          "url": "https://motionbgs.com/media/1962/straw-hat-luffy.1920x1080.mp4"
+        },
+        {
+          "height": 2160,
+          "sizeMb": 18.4,
+          "url": "https://motionbgs.com/media/1962/straw-hat-luffy.3840x2160.mp4"
+        }
+      ]
+    },
+    {
+      "id": "luffy-gear-5",
+      "title": "Luffy Gear 5",
+      "sourceUrl": "https://motionbgs.com/luffy-gear-5",
+      "previewUrl": "https://motionbgs.com/i/c/960x540/media/1122/luffy-gear-5.jpg",
+      "variants": [
+        {
+          "height": 1080,
+          "sizeMb": 12.7,
+          "url": "https://motionbgs.com/media/1122/luffy-gear-5.1920x1080.mp4"
+        },
+        {
+          "height": 2160,
+          "sizeMb": 33.1,
+          "url": "https://motionbgs.com/media/1122/luffy-gear-5.3840x2160.mp4"
+        }
+      ]
+    },
+    {
+      "id": "zoro-in-one-piece",
+      "title": "Zoro in One Piece",
+      "sourceUrl": "https://motionbgs.com/zoro-in-one-piece",
+      "previewUrl": "https://motionbgs.com/i/c/960x540/media/3586/zoro-in-one-piece.jpg",
+      "variants": [
+        {
+          "height": 1080,
+          "sizeMb": 0.6,
+          "url": "https://motionbgs.com/media/3586/zoro-in-one-piece.1920x1080.mp4"
+        },
+        {
+          "height": 2160,
+          "sizeMb": 33.8,
+          "url": "https://motionbgs.com/media/3586/zoro-in-one-piece.3840x2160.mp4"
+        }
+      ]
+    },
+    {
+      "id": "going-merry",
+      "title": "Going Merry",
+      "sourceUrl": "https://motionbgs.com/going-merry",
+      "previewUrl": "https://motionbgs.com/i/c/960x540/media/3631/going-merry-one-piece.jpg",
+      "variants": [
+        {
+          "height": 1080,
+          "sizeMb": 2.1,
+          "url": "https://motionbgs.com/media/3631/going-merry-one-piece.1920x1080.mp4"
+        },
+        {
+          "height": 2160,
+          "sizeMb": 26.8,
+          "url": "https://motionbgs.com/media/3631/going-merry-one-piece.3840x2160.mp4"
+        }
+      ]
+    }
+  ]
+}

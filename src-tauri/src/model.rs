@@ -11,6 +11,10 @@ pub struct Wallpaper {
     pub id: String,
     pub name: String,
     pub extension: String,
+    #[serde(default)]
+    pub reverse_loop: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

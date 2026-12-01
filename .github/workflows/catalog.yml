@@ -1,0 +1,28 @@
+name: Wallpaper catalog
+on:
+  pull_request:
+    paths:
+      - catalog.json
+      - scripts/check-catalog-urls.mjs
+      - .github/workflows/catalog.yml
+  push:
+    branches: [main]
+    paths:
+      - catalog.json
+      - scripts/check-catalog-urls.mjs
+      - .github/workflows/catalog.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-links:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm run test:catalog
